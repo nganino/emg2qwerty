@@ -17,7 +17,9 @@ from typing import Any, ClassVar
 try:
     import kenlm
 except ImportError:
-    kenlm = None
+    # No compiled kenlm (e.g. Windows without a C++ toolchain): fall back to a
+    # pure-Python ARPA reader implementing the same scoring for the API used below.
+    from emg2qwerty import arpa_lm as kenlm
 import numpy as np
 
 from emg2qwerty.charset import CharacterSet, charset

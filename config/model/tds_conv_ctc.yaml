@@ -5,6 +5,18 @@ module:
   mlp_features: [384]
   block_channels: [24, 24, 24, 24]
   kernel_width: 32  # Total temporal receptive field of 125 samples given 4 layers
+  dropout: 0.2
+  aux_loss_weight: 0.8  # weight on finger+hand aux CTC losses during training
+  finger_fusion_weight: 0.0  # decode-time weight on finger-head log-probs (0 = off)
+  hand_fusion_weight: 0.0  # decode-time weight on hand-head log-probs (0 = off)
+  fuse_blank: false  # also apply the prior to the CTC blank class
+  neighbor_smoothing: 0.0  # eps: weight on keyboard-neighbour label smoothing (0 = off)
+  neighbor_radius: 1.3  # key-widths; 1.3 = same-row + diagonal neighbours
+  neighbor_type: physical  # physical (keys within neighbor_radius) | finger (keys typed by the same finger)
+  encoder: stock  # stock | hand_split (separate left/right-wrist encoders; mlp_features = per-hand width)
+  output_head: linear  # linear | factorized (finger x row x reach x shift logits)
+  residual_scale: 0.1  # factorized only: gain on the zero-init per-key residual (0 = factors only)
+  learn_finger_map: false  # factorized only: learn class->finger map around the FINGER prior
 
 datamodule:
   _target_: emg2qwerty.lightning.WindowedEMGDataModule

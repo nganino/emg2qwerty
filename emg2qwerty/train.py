@@ -15,11 +15,18 @@ import hydra
 import pytorch_lightning as pl
 from hydra.utils import get_original_cwd, instantiate
 from omegaconf import DictConfig, ListConfig, OmegaConf
+import json
+from hydra.core.hydra_config import HydraConfig
 
 from emg2qwerty import transforms, utils
 from emg2qwerty.transforms import Transform
 
 log = logging.getLogger(__name__)
+
+# torch>=2.6 defaults torch.load(weights_only=True), which rejects the OmegaConf
+# hparams Lightning stores in our checkpoints. These checkpoints are produced
+# locally by this script, so opt back into full unpickling for them.
+os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
 
 
 @hydra.main(version_base=None, config_path="../config", config_name="base")
@@ -68,6 +75,11 @@ def main(config: DictConfig):
             optimizer=config.optimizer,
             lr_scheduler=config.lr_scheduler,
             decoder=config.decoder,
+            # Decode-time fusion settings come from the current config, not the
+            # hparams saved in the checkpoint, so they can be swept on a trained model
+            finger_fusion_weight=config.module.get("finger_fusion_weight", 0.0),
+            hand_fusion_weight=config.module.get("hand_fusion_weight", 0.0),
+            fuse_blank=config.module.get("fuse_blank", False),
         )
 
     # Instantiate LightningDataModule
@@ -121,6 +133,9 @@ def main(config: DictConfig):
         "best_checkpoint": trainer.checkpoint_callback.best_model_path,
     }
     pprint.pprint(results, sort_dicts=False)
+
+    with open(Path(HydraConfig.get().runtime.output_dir) / "results.json", "w") as f:
+        json.dump(results, f, indent=2, default=str)
 
 
 if __name__ == "__main__":
