@@ -23,6 +23,7 @@ from emg2qwerty.data import LabelData, WindowedEMGDataset
 from emg2qwerty.metrics import CharacterErrorRates
 from emg2qwerty.modules import (
     MultiBandRotationInvariantMLP,
+    RNNEncoder, 
     SpectrogramNorm,
     TDSConvEncoder,
 )
@@ -268,4 +269,132 @@ class TDSConvCTCModule(pl.LightningModule):
             self.parameters(),
             optimizer_config=self.hparams.optimizer,
             lr_scheduler_config=self.hparams.lr_scheduler,
+        )
+
+
+class RNNCTCModule(TDSConvCTCModule):
+
+
+    def __init__(
+        self,
+        # --- Same as the CNN module (front end of the network) ---
+        in_features: int,  
+        mlp_features: Sequence[int], 
+        # --- RNN-specific ---
+        rnn_hidden_size: int,  # LSTM/GRU hidden-state width 
+        rnn_num_layers: int,  # how many stacked RNN layers
+        rnn_type: str,  # "lstm" or "gru"
+        dropout: float,  # dropout between stacked RNN layers
+        # --- config files ---
+        optimizer: DictConfig, 
+        lr_scheduler: DictConfig, 
+        decoder: DictConfig,  
+    ) -> None:
+        super(TDSConvCTCModule, self).__init__()
+        self.save_hyperparameters()
+
+        num_features = self.NUM_BANDS * mlp_features[-1]
+
+        encoder = RNNEncoder(
+            num_features=num_features,
+            rnn_hidden_size=rnn_hidden_size,
+            rnn_num_layers=rnn_num_layers,
+            rnn_type=rnn_type,
+            dropout=dropout,
+        )
+
+        self.model = nn.Sequential(
+            SpectrogramNorm(channels=self.NUM_BANDS * self.ELECTRODE_CHANNELS),
+            MultiBandRotationInvariantMLP(
+                in_features=in_features,
+                mlp_features=mlp_features,
+                num_bands=self.NUM_BANDS,
+            ),
+            nn.Flatten(start_dim=2),
+            encoder,
+            nn.Linear(encoder.output_size, charset().num_classes),
+            nn.LogSoftmax(dim=-1),
+        )
+        self.ctc_loss = nn.CTCLoss(blank=charset().null_class)
+        
+        self.decoder = instantiate(decoder)
+
+        metrics = MetricCollection([CharacterErrorRates()])
+        self.metrics = nn.ModuleDict(
+            {
+                f"{phase}_metrics": metrics.clone(prefix=f"{phase}/")
+                for phase in ["train", "val", "test"]
+            }
+        )
+
+
+class CRNNCTCModule(TDSConvCTCModule):
+
+    def __init__(
+        self, 
+        in_features: int, 
+        mlp_features: Sequence[int], 
+        # --- CNN-specific ---
+        block_channels: Sequence[int],  # Necessary for the TDSConvolutionEncoder
+        kernel_width: int,
+        # --- RNN-specific ---
+        rnn_type: str,  
+        dropout: float,  
+        rnn_hidden_size: int, 
+        rnn_num_layers: int, 
+        optimizer: DictConfig, 
+        lr_scheduler: DictConfig, 
+        decoder: DictConfig, 
+    ) -> None:
+
+        super(TDSConvCTCModule, self).__init__()
+
+        self.save_hyperparameters()
+
+        num_features = self.NUM_BANDS * mlp_features[-1]
+        
+        c_encoder = TDSConvEncoder(
+            num_features=num_features,
+            block_channels=block_channels, # cutting the TDS layers by 2 saves about 2.4 mil parameters
+            kernel_width=kernel_width,
+        )
+
+        r_encoder = RNNEncoder(
+                    num_features=num_features,
+                    rnn_hidden_size=rnn_hidden_size,
+                    rnn_num_layers=rnn_num_layers, 
+                    rnn_type=rnn_type,
+                    dropout=dropout,
+                )
+
+        self.model = nn.Sequential(
+            SpectrogramNorm(channels=self.NUM_BANDS * self.ELECTRODE_CHANNELS),
+            MultiBandRotationInvariantMLP(
+                in_features=in_features,
+                mlp_features=mlp_features,
+                num_bands=self.NUM_BANDS,
+            ),
+            # Merge the two bands into one feature vector per time step.
+            # (T, N, 2, 384) -> (T, N, 768) == (T, N, num_features)
+            nn.Flatten(start_dim=2),
+            # Convolution Layer: (T, N, 768) -> (T, N, 768)
+            c_encoder,
+            # Recursion Layer: (T, N, 768) -> (T, N, rnn_hidden_size)
+            r_encoder,
+            nn.Linear(r_encoder.output_size, charset().num_classes),
+            # Turn scores into log-probabilities, which is what CTCLoss
+            # expects. (T, N, num_classes) -> same shape
+            nn.LogSoftmax(dim=-1),
+        )
+
+        self.ctc_loss = nn.CTCLoss(blank=charset().null_class)
+
+        self.decoder = instantiate(decoder)
+        
+        metrics = MetricCollection([CharacterErrorRates()])
+        self.metrics = nn.ModuleDict(
+            {
+                f"{phase}_metrics": metrics.clone(prefix=f"{phase}/")
+                for phase in ["train", "val", "test"]
+            }
         )

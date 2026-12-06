@@ -278,3 +278,49 @@ class TDSConvEncoder(nn.Module):
 
     def forward(self, inputs: torch.Tensor) -> torch.Tensor:
         return self.tds_conv_blocks(inputs)  # (T, N, num_features)
+
+
+class RNNEncoder(nn.Module):
+
+
+    def __init__(
+        self,
+        num_features: int,
+        rnn_hidden_size: int = 256,
+        rnn_num_layers: int = 2,
+        rnn_type: str = "lstm",
+        dropout: float = 0.0,  
+    ) -> None:
+        
+        super().__init__()
+
+        assert rnn_type in {"lstm", "gru"}, f"Unsupported RNN type: {rnn_type}"
+        self.rnn_type = rnn_type
+
+        rnn_cls = {"lstm": nn.LSTM, "gru": nn.GRU}[rnn_type]
+
+        self.rnn = rnn_cls(
+            input_size=num_features,
+            hidden_size=rnn_hidden_size,
+            num_layers=rnn_num_layers,
+            batch_first=False,
+            dropout=dropout if rnn_num_layers > 1 else 0.0,
+        )
+
+        self.output_size = rnn_hidden_size
+
+    def forward(self, inputs: torch.Tensor) -> torch.Tensor:
+
+        inputs = inputs.contiguous()  # cuDNN also requires contiguous memory
+        if inputs.shape[0] <= self.MAX_CHUNK_LEN:
+            x, _ = self.rnn(inputs)  # (T, N, rnn_hidden_size)
+            return x
+
+        outputs = []
+        state = None  # None = start from zeros, same as a normal call
+        for chunk in torch.split(inputs, self.MAX_CHUNK_LEN, dim=0):
+            out, state = self.rnn(chunk, state)  # carry state forward
+            outputs.append(out)
+        return torch.cat(outputs, dim=0)  # (T, N, rnn_hidden_size)
+
+    MAX_CHUNK_LEN = 4096
